@@ -53,24 +53,24 @@ jobs:
         run: |
           $maxRetries = 3
           $retryCount = 0
-          $success = $false
+          $initialConnected = $false
           $stdoutLog = "$env:RUNNER_TEMP\sshj.out.log"
           $stderrLog = "$env:RUNNER_TEMP\sshj.err.log"
 
-          while (-not $success -and $retryCount -lt $maxRetries) {
-            Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
+          $sshArgs = @(
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ServerAliveInterval=20",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "TCPKeepAlive=yes",
+            "-o", "ExitOnForwardFailure=yes",
+            "-N",
+            "-R", "0:localhost:3389",
+            "ssh-j.com"
+          )
 
-            $sshArgs = @(
-              "-o", "StrictHostKeyChecking=no",
-              "-o", "UserKnownHostsFile=/dev/null",
-              "-o", "ServerAliveInterval=20",
-              "-o", "ServerAliveCountMax=3",
-              "-o", "TCPKeepAlive=yes",
-              "-o", "ExitOnForwardFailure=yes",
-              "-N",
-              "-R", "0:localhost:3389",
-              "ssh-j.com"
-            )
+          while (-not $initialConnected -and $retryCount -lt $maxRetries) {
+            Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
 
             $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
 
@@ -110,53 +110,53 @@ jobs:
               continue
             }
 
-            $success = $true
+            $initialConnected = $true
             Write-Host "RDP Connection Details"
             Write-Host "Host/Address: $endpoint"
             Write-Host "Username: $env:RDP_USER"
             Write-Host "Password: $env:RDP_PASS"
           }
 
-          if (-not $success) {
+          if (-not $initialConnected) {
             throw "Failed to establish a working SSH-J tunnel after $maxRetries attempts."
           }
 
-      - name: Keep Alive
-        shell: pwsh
-        run: |
           $duration = 21600 # 6 hours in seconds
           $interval = 15    # Check every 15 seconds
           $endTime = (Get-Date).AddSeconds($duration)
-          $stdoutLog = "$env:RUNNER_TEMP\sshj.keepalive.out.log"
-          $stderrLog = "$env:RUNNER_TEMP\sshj.keepalive.err.log"
-
-          $sshArgs = @(
-            "-o", "StrictHostKeyChecking=no",
-            "-o", "UserKnownHostsFile=/dev/null",
-            "-o", "ServerAliveInterval=20",
-            "-o", "ServerAliveCountMax=3",
-            "-o", "TCPKeepAlive=yes",
-            "-o", "ExitOnForwardFailure=yes",
-            "-N",
-            "-R", "0:localhost:3389",
-            "ssh-j.com"
-          )
 
           while ((Get-Date) -lt $endTime) {
             $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
             if (-not $sshRunning) {
-              Write-Host "SSH-J tunnel not running; starting/restarting ssh.exe..."
+              Write-Host "SSH-J tunnel not running; restarting ssh.exe..."
               Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
               Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden | Out-Null
-              Start-Sleep -Seconds 3
 
-              if (Test-Path $stdoutLog) {
-                $outText = Get-Content $stdoutLog -Raw
-                if ($outText) { Write-Host "--- STDOUT ---`n$outText" }
+              $restartedEndpoint = $null
+              for ($p = 1; $p -le 12; $p++) {
+                Start-Sleep -Seconds 3
+                $combined = ""
+                if (Test-Path $stdoutLog) {
+                  $outText = Get-Content $stdoutLog -Raw
+                  if ($outText) { $combined += "--- STDOUT ---`n$outText`n" }
+                }
+                if (Test-Path $stderrLog) {
+                  $errText = Get-Content $stderrLog -Raw
+                  if ($errText) { $combined += "--- STDERR ---`n$errText`n" }
+                }
+                if ($combined) {
+                  Write-Host "Restart (poll $p) full log:"
+                  Write-Host $combined
+                }
+                $match = [regex]::Match($combined, 'Allocated port (\d+) for remote forward')
+                if ($match.Success) {
+                  $restartedEndpoint = "ssh-j.com:$($match.Groups[1].Value)"
+                  break
+                }
               }
-              if (Test-Path $stderrLog) {
-                $errText = Get-Content $stderrLog -Raw
-                if ($errText) { Write-Host "--- STDERR ---`n$errText" }
+
+              if ($restartedEndpoint) {
+                Write-Host "Updated RDP Host/Address: $restartedEndpoint"
               }
             }
             Start-Sleep -Seconds $interval
