@@ -1,4 +1,4 @@
-name: Windows - localhost.run RDP
+name: Windows - SSH-J RDP
 
 on: workflow_dispatch
 
@@ -11,7 +11,7 @@ env:
   RDP_PASS: p@ssw0rd!
 
 jobs:
-  localhost-run-rdp:
+  sshj-rdp:
     runs-on: windows-latest
     timeout-minutes: 360
 
@@ -48,14 +48,14 @@ jobs:
           }
           (New-Object -ComObject Shell.Application).minimizeall()
 
-      - name: Start localhost.run Tunnel
+      - name: Start SSH-J Tunnel
         shell: pwsh
         run: |
           $maxRetries = 3
           $retryCount = 0
           $success = $false
-          $stdoutLog = "$env:RUNNER_TEMP\lhr.out.log"
-          $stderrLog = "$env:RUNNER_TEMP\lhr.err.log"
+          $stdoutLog = "$env:RUNNER_TEMP\sshj.out.log"
+          $stderrLog = "$env:RUNNER_TEMP\sshj.err.log"
 
           while (-not $success -and $retryCount -lt $maxRetries) {
             Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
@@ -67,8 +67,8 @@ jobs:
               "-o", "ServerAliveCountMax=3",
               "-o", "ExitOnForwardFailure=yes",
               "-N",
-              "-R", "80:localhost:3389",
-              "nokey@localhost.run"
+              "-R", "0:localhost:3389",
+              "ssh-j.com"
             )
 
             $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
@@ -85,14 +85,14 @@ jobs:
               if (Test-Path $stdoutLog) { $combined += (Get-Content $stdoutLog -Raw) }
               if (Test-Path $stderrLog) { $combined += "`n" + (Get-Content $stderrLog -Raw) }
 
-              $match = [regex]::Match($combined, 'https?://([a-zA-Z0-9.-]+\.(?:localhost\.run|lhr\.life))')
+              $match = [regex]::Match($combined, '([a-zA-Z0-9.-]*ssh-j\.com):(\d+)')
               if ($match.Success) {
-                $endpoint = $match.Groups[1].Value
+                $endpoint = "$($match.Groups[1].Value):$($match.Groups[2].Value)"
               }
             }
 
             if (-not $endpoint) {
-              Write-Host "Attempt $retryCount`: Could not parse localhost.run address from output."
+              Write-Host "Attempt $retryCount`: Could not parse SSH-J tunnel address from output."
               if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
               if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
               Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -108,7 +108,7 @@ jobs:
           }
 
           if (-not $success) {
-            throw "Failed to establish a working localhost.run tunnel after $maxRetries attempts."
+            throw "Failed to establish a working SSH-J tunnel after $maxRetries attempts."
           }
 
       - name: Keep Alive
@@ -121,7 +121,7 @@ jobs:
           while ((Get-Date) -lt $endTime) {
             $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
             if (-not $sshRunning) {
-              Write-Host "localhost.run SSH tunnel process exited. Stopping keep-alive."
+              Write-Host "SSH-J tunnel process exited. Stopping keep-alive."
               exit 1
             }
             Start-Sleep -Seconds $interval
