@@ -1,54 +1,4 @@
-name: Windows - SSH-J RDP
-
-on: workflow_dispatch
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  RDP_USER: admin
-  RDP_PASS: p@ssw0rd!
-
-jobs:
-  sshj-rdp:
-    runs-on: windows-latest
-    timeout-minutes: 360
-
-    steps:
-      - name: Setup Windows Remote Desktop
-        shell: pwsh
-        run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
-
-          if ("$env:RDP_USER" -eq "runneradmin") {
-            Write-Host "Warning: Using default user account!"
-            Set-LocalUser -Name $env:RDP_USER -Password (ConvertTo-SecureString "$env:RDP_PASS" -AsPlainText -Force)
-          } else {
-            New-LocalUser -Name "$env:RDP_USER" -Password (ConvertTo-SecureString "$env:RDP_PASS" -AsPlainText -Force) *>$null
-            Add-LocalGroupMember -Group "Administrators" -Member "$env:RDP_USER"
-            Enable-LocalUser -Name "$env:RDP_USER"
-          }
-
-          icacls "C:\Windows\Temp" /grant "$env:RDP_USER`:F" *>$null
-          icacls "C:\Windows\installer" /grant "$env:RDP_USER`:F" *>$null
-          Set-Service -Name "W32Time" -StartupType Automatic -ErrorAction Stop *>$null
-          Restart-Service W32Time *>$null
-          w32tm /resync /force *>$null
-          w32tm /config /manualpeerlist:"time.windows.com" /syncfromflags:manual /reliable:yes /update *>$null
-
-          diskperf -Y *>$null
-          Remove-Item "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\Windows\Prefetch\*" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\Users\Public\Desktop\*" -Recurse -Force -ErrorAction SilentlyContinue
-          (New-Object -ComObject Shell.Application).Namespace(0xA).Items() | ForEach-Object {
-            Remove-Item $_.Path -Recurse -Confirm:$false -ErrorAction SilentlyContinue
-          }
-          (New-Object -ComObject Shell.Application).minimizeall()
-
-      - name: Start SSH-J Tunnel
+- name: Start SSH-J Tunnel
         shell: pwsh
         run: |
           $maxRetries = 3
@@ -63,8 +13,9 @@ jobs:
             $sshArgs = @(
               "-o", "StrictHostKeyChecking=no",
               "-o", "UserKnownHostsFile=/dev/null",
-              "-o", "ServerAliveInterval=30",
+              "-o", "ServerAliveInterval=20",
               "-o", "ServerAliveCountMax=3",
+              "-o", "TCPKeepAlive=yes",
               "-o", "ExitOnForwardFailure=yes",
               "-N",
               "-R", "0:localhost:3389",
@@ -124,25 +75,39 @@ jobs:
         shell: pwsh
         run: |
           $duration = 21600 # 6 hours in seconds
-          $interval = 300   # Check every 5 minutes
+          $interval = 15    # Check every 15 seconds
           $endTime = (Get-Date).AddSeconds($duration)
+          $stdoutLog = "$env:RUNNER_TEMP\sshj.keepalive.out.log"
+          $stderrLog = "$env:RUNNER_TEMP\sshj.keepalive.err.log"
+
+          $sshArgs = @(
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ServerAliveInterval=20",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "TCPKeepAlive=yes",
+            "-o", "ExitOnForwardFailure=yes",
+            "-N",
+            "-R", "0:localhost:3389",
+            "ssh-j.com"
+          )
 
           while ((Get-Date) -lt $endTime) {
             $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
             if (-not $sshRunning) {
-              Write-Host "SSH-J tunnel process exited. Stopping keep-alive."
-              exit 1
+              Write-Host "SSH-J tunnel not running; starting/restarting ssh.exe..."
+              Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
+              Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden | Out-Null
+              Start-Sleep -Seconds 3
+
+              if (Test-Path $stdoutLog) {
+                $outText = Get-Content $stdoutLog -Raw
+                if ($outText) { Write-Host "--- STDOUT ---`n$outText" }
+              }
+              if (Test-Path $stderrLog) {
+                $errText = Get-Content $stderrLog -Raw
+                if ($errText) { Write-Host "--- STDERR ---`n$errText" }
+              }
             }
             Start-Sleep -Seconds $interval
           }
-
-      - name: Cleanup
-        if: always()
-        shell: pwsh
-        run: |
-          $sshProcesses = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
-          if ($sshProcesses) {
-            Write-Host "Terminating SSH tunnel process..."
-            $sshProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
-          }
-          Write-Host "Cleanup complete."
