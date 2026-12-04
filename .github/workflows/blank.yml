@@ -1,4 +1,4 @@
-name: Windows - Serveo RDP
+name: Windows - localhost.run RDP
 
 on: workflow_dispatch
 
@@ -11,7 +11,7 @@ env:
   RDP_PASS: p@ssw0rd!
 
 jobs:
-  serveo-rdp:
+  localhost-run-rdp:
     runs-on: windows-latest
     timeout-minutes: 360
 
@@ -48,15 +48,14 @@ jobs:
           }
           (New-Object -ComObject Shell.Application).minimizeall()
 
-      - name: Start Serveo Tunnel
+      - name: Start localhost.run Tunnel
         shell: pwsh
         run: |
-          $remotePort = 44894
           $maxRetries = 3
           $retryCount = 0
           $success = $false
-          $stdoutLog = "$env:RUNNER_TEMP\serveo.out.log"
-          $stderrLog = "$env:RUNNER_TEMP\serveo.err.log"
+          $stdoutLog = "$env:RUNNER_TEMP\lhr.out.log"
+          $stderrLog = "$env:RUNNER_TEMP\lhr.err.log"
 
           while (-not $success -and $retryCount -lt $maxRetries) {
             Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
@@ -68,42 +67,48 @@ jobs:
               "-o", "ServerAliveCountMax=3",
               "-o", "ExitOnForwardFailure=yes",
               "-N",
-              "-R", "${remotePort}:localhost:3389",
-              "serveo.net"
+              "-R", "80:localhost:3389",
+              "nokey@localhost.run"
             )
 
             $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
 
-            Start-Sleep -Seconds 5
+            $attempts = 0
+            $maxAttempts = 12
+            $endpoint = $null
 
-            if ($proc.HasExited) {
-              Write-Host "Attempt $retryCount`: Serveo exited early."
+            while (-not $endpoint -and $attempts -lt $maxAttempts) {
+              Start-Sleep -Seconds 3
+              $attempts++
+
+              $combined = ""
+              if (Test-Path $stdoutLog) { $combined += (Get-Content $stdoutLog -Raw) }
+              if (Test-Path $stderrLog) { $combined += "`n" + (Get-Content $stderrLog -Raw) }
+
+              $match = [regex]::Match($combined, 'https?://([a-zA-Z0-9.-]+\.(?:localhost\.run|lhr\.life))')
+              if ($match.Success) {
+                $endpoint = $match.Groups[1].Value
+              }
+            }
+
+            if (-not $endpoint) {
+              Write-Host "Attempt $retryCount`: Could not parse localhost.run address from output."
               if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
               if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
               $retryCount++
-              Start-Sleep -Seconds 3
               continue
             }
 
-            $endpoint = "serveo.net:$remotePort"
-            $testResult = Test-NetConnection -ComputerName "serveo.net" -Port $remotePort -WarningAction SilentlyContinue
-
-            if ($testResult.TcpTestSucceeded) {
-              $success = $true
-              Write-Host "RDP Connection Details"
-              Write-Host "Host/Address: $endpoint"
-              Write-Host "Username: $env:RDP_USER"
-              Write-Host "Password: $env:RDP_PASS"
-            } else {
-              Write-Host "Port check failed for $endpoint (port may be restricted or in use). Retrying..."
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-              $retryCount++
-              Start-Sleep -Seconds 5
-            }
+            $success = $true
+            Write-Host "RDP Connection Details"
+            Write-Host "Host/Address: $endpoint"
+            Write-Host "Username: $env:RDP_USER"
+            Write-Host "Password: $env:RDP_PASS"
           }
 
           if (-not $success) {
-            throw "Failed to establish a working Serveo tunnel on port $remotePort after $maxRetries attempts."
+            throw "Failed to establish a working localhost.run tunnel after $maxRetries attempts."
           }
 
       - name: Keep Alive
@@ -116,7 +121,7 @@ jobs:
           while ((Get-Date) -lt $endTime) {
             $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
             if (-not $sshRunning) {
-              Write-Host "Serveo SSH tunnel process exited. Stopping keep-alive."
+              Write-Host "localhost.run SSH tunnel process exited. Stopping keep-alive."
               exit 1
             }
             Start-Sleep -Seconds $interval
