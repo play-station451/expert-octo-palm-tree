@@ -1,4 +1,4 @@
-name: Windows - bore RDP
+name: Windows - Serveo RDP
 
 on: workflow_dispatch
 
@@ -11,7 +11,7 @@ env:
   RDP_PASS: p@ssw0rd!
 
 jobs:
-  bore-rdp:
+  serveo-rdp:
     runs-on: windows-latest
     timeout-minutes: 360
 
@@ -48,29 +48,30 @@ jobs:
           }
           (New-Object -ComObject Shell.Application).minimizeall()
 
-      - name: Install bore
-        shell: pwsh
-        run: |
-          $boreZip = "$env:RUNNER_TEMP\bore.zip"
-          $boreDir = "$env:RUNNER_TEMP\bore"
-          New-Item -ItemType Directory -Path $boreDir -Force | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip" -OutFile $boreZip
-          Expand-Archive -Path $boreZip -DestinationPath $boreDir -Force
-
-      - name: Start bore Tunnel
+      - name: Start Serveo Tunnel
         shell: pwsh
         run: |
           $maxRetries = 3
           $retryCount = 0
           $success = $false
-          $boreExe = "$env:RUNNER_TEMP\bore\bore.exe"
-          $stdoutLog = "$env:RUNNER_TEMP\bore.out.log"
-          $stderrLog = "$env:RUNNER_TEMP\bore.err.log"
+          $stdoutLog = "$env:RUNNER_TEMP\serveo.out.log"
+          $stderrLog = "$env:RUNNER_TEMP\serveo.err.log"
 
           while (-not $success -and $retryCount -lt $maxRetries) {
             Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
 
-            $proc = Start-Process -FilePath $boreExe -ArgumentList @("local", "3389", "--to", "bore.pub") -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
+            $sshArgs = @(
+              "-o", "StrictHostKeyChecking=no",
+              "-o", "UserKnownHostsFile=/dev/null",
+              "-o", "ServerAliveInterval=30",
+              "-o", "ServerAliveCountMax=3",
+              "-o", "ExitOnForwardFailure=yes",
+              "-N",
+              "-R", "0:localhost:3389",
+              "serveo.net"
+            )
+
+            $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
 
             $attempts = 0
             $maxAttempts = 12
@@ -84,16 +85,21 @@ jobs:
               if (Test-Path $stdoutLog) { $combined += (Get-Content $stdoutLog -Raw) }
               if (Test-Path $stderrLog) { $combined += "`n" + (Get-Content $stderrLog -Raw) }
 
-              $match = [regex]::Match($combined, '([a-zA-Z0-9.-]+\.bore\.pub):(\d{2,5})')
+              $match = [regex]::Match($combined, 'Forwarding TCP connections from ([a-zA-Z0-9.-]+):(\d+)')
+              if (-not $match.Success) {
+                $match = [regex]::Match($combined, '([a-zA-Z0-9.-]*serveo\.net):(\d+)')
+              }
               if ($match.Success) {
-                $endpoint = "$($match.Groups[1].Value):$($match.Groups[2].Value)"
+                $hostPart = $match.Groups[1].Value
+                if ([string]::IsNullOrWhiteSpace($hostPart)) { $hostPart = "serveo.net" }
+                $endpoint = "$hostPart`:$($match.Groups[2].Value)"
               }
             }
 
             if (-not $endpoint) {
-              Write-Host "Attempt $retryCount`: Could not parse bore tunnel address from output."
-              if (Test-Path $stdoutLog) { Get-Content $stdoutLog }
-              if (Test-Path $stderrLog) { Get-Content $stderrLog }
+              Write-Host "Attempt $retryCount`: Could not parse Serveo tunnel address from output."
+              if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
+              if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
               Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
               $retryCount++
               continue
@@ -117,7 +123,7 @@ jobs:
           }
 
           if (-not $success) {
-            throw "Failed to establish a working bore tunnel after $maxRetries attempts."
+            throw "Failed to establish a working Serveo tunnel after $maxRetries attempts."
           }
 
       - name: Keep Alive
@@ -128,9 +134,9 @@ jobs:
           $endTime = (Get-Date).AddSeconds($duration)
 
           while ((Get-Date) -lt $endTime) {
-            $boreRunning = Get-Process -Name "bore" -ErrorAction SilentlyContinue
-            if (-not $boreRunning) {
-              Write-Host "bore process not found. Exiting workflow."
+            $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
+            if (-not $sshRunning) {
+              Write-Host "Serveo SSH tunnel process exited. Stopping keep-alive."
               exit 1
             }
             Start-Sleep -Seconds $interval
@@ -140,9 +146,9 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $boreProcesses = Get-Process -Name "bore" -ErrorAction SilentlyContinue
-          if ($boreProcesses) {
-            Write-Host "Terminating bore process..."
-            $boreProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
+          $sshProcesses = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
+          if ($sshProcesses) {
+            Write-Host "Terminating SSH tunnel process..."
+            $sshProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
           }
           Write-Host "Cleanup complete."
