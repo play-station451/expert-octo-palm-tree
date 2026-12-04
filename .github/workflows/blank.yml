@@ -1,56 +1,7 @@
-name: Windows - Serveo RDP
-
-on: workflow_dispatch
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  RDP_USER: admin
-  RDP_PASS: p@ssw0rd!
-
-jobs:
-  serveo-rdp:
-    runs-on: windows-latest
-    timeout-minutes: 360
-
-    steps:
-      - name: Setup Windows Remote Desktop
+- name: Start Serveo Tunnel
         shell: pwsh
         run: |
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
-
-          if ("$env:RDP_USER" -eq "runneradmin") {
-            Write-Host "Warning: Using default user account!"
-            Set-LocalUser -Name $env:RDP_USER -Password (ConvertTo-SecureString "$env:RDP_PASS" -AsPlainText -Force)
-          } else {
-            New-LocalUser -Name "$env:RDP_USER" -Password (ConvertTo-SecureString "$env:RDP_PASS" -AsPlainText -Force) *>$null
-            Add-LocalGroupMember -Group "Administrators" -Member "$env:RDP_USER"
-            Enable-LocalUser -Name "$env:RDP_USER"
-          }
-
-          icacls "C:\Windows\Temp" /grant "$env:RDP_USER`:F" *>$null
-          icacls "C:\Windows\installer" /grant "$env:RDP_USER`:F" *>$null
-          Set-Service -Name "W32Time" -StartupType Automatic -ErrorAction Stop *>$null
-          Restart-Service W32Time *>$null
-          w32tm /resync /force *>$null
-          w32tm /config /manualpeerlist:"time.windows.com" /syncfromflags:manual /reliable:yes /update *>$null
-
-          diskperf -Y *>$null
-          Remove-Item "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\Windows\Prefetch\*" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\Users\Public\Desktop\*" -Recurse -Force -ErrorAction SilentlyContinue
-          (New-Object -ComObject Shell.Application).Namespace(0xA).Items() | ForEach-Object {
-            Remove-Item $_.Path -Recurse -Confirm:$false -ErrorAction SilentlyContinue
-          }
-          (New-Object -ComObject Shell.Application).minimizeall()
-
-      - name: Start Serveo Tunnel
-        shell: pwsh
-        run: |
+          $remotePort = 44894
           $maxRetries = 3
           $retryCount = 0
           $success = $false
@@ -67,46 +18,25 @@ jobs:
               "-o", "ServerAliveCountMax=3",
               "-o", "ExitOnForwardFailure=yes",
               "-N",
-              "-R", "0:localhost:3389",
+              "-R", "${remotePort}:localhost:3389",
               "serveo.net"
             )
 
             $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
 
-            $attempts = 0
-            $maxAttempts = 12
-            $endpoint = $null
+            Start-Sleep -Seconds 5
 
-            while (-not $endpoint -and $attempts -lt $maxAttempts) {
-              Start-Sleep -Seconds 3
-              $attempts++
-
-              $combined = ""
-              if (Test-Path $stdoutLog) { $combined += (Get-Content $stdoutLog -Raw) }
-              if (Test-Path $stderrLog) { $combined += "`n" + (Get-Content $stderrLog -Raw) }
-
-              $match = [regex]::Match($combined, 'Forwarding TCP connections from ([a-zA-Z0-9.-]+):(\d+)')
-              if (-not $match.Success) {
-                $match = [regex]::Match($combined, '([a-zA-Z0-9.-]*serveo\.net):(\d+)')
-              }
-              if ($match.Success) {
-                $hostPart = $match.Groups[1].Value
-                if ([string]::IsNullOrWhiteSpace($hostPart)) { $hostPart = "serveo.net" }
-                $endpoint = "$hostPart`:$($match.Groups[2].Value)"
-              }
-            }
-
-            if (-not $endpoint) {
-              Write-Host "Attempt $retryCount`: Could not parse Serveo tunnel address from output."
+            if ($proc.HasExited) {
+              Write-Host "Attempt $retryCount`: Serveo exited early."
               if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
               if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
               $retryCount++
+              Start-Sleep -Seconds 3
               continue
             }
 
-            $address, $port = $endpoint -split ":"
-            $testResult = Test-NetConnection -ComputerName $address -Port ([int]$port) -WarningAction SilentlyContinue
+            $endpoint = "serveo.net:$remotePort"
+            $testResult = Test-NetConnection -ComputerName "serveo.net" -Port $remotePort -WarningAction SilentlyContinue
 
             if ($testResult.TcpTestSucceeded) {
               $success = $true
@@ -115,7 +45,7 @@ jobs:
               Write-Host "Username: $env:RDP_USER"
               Write-Host "Password: $env:RDP_PASS"
             } else {
-              Write-Host "Tunnel port check failed for $endpoint. Retrying..."
+              Write-Host "Port check failed for $endpoint (port may be restricted or in use). Retrying..."
               Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
               $retryCount++
               Start-Sleep -Seconds 5
@@ -123,32 +53,5 @@ jobs:
           }
 
           if (-not $success) {
-            throw "Failed to establish a working Serveo tunnel after $maxRetries attempts."
+            throw "Failed to establish a working Serveo tunnel on port $remotePort after $maxRetries attempts."
           }
-
-      - name: Keep Alive
-        shell: pwsh
-        run: |
-          $duration = 21600 # 6 hours in seconds
-          $interval = 300   # Check every 5 minutes
-          $endTime = (Get-Date).AddSeconds($duration)
-
-          while ((Get-Date) -lt $endTime) {
-            $sshRunning = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
-            if (-not $sshRunning) {
-              Write-Host "Serveo SSH tunnel process exited. Stopping keep-alive."
-              exit 1
-            }
-            Start-Sleep -Seconds $interval
-          }
-
-      - name: Cleanup
-        if: always()
-        shell: pwsh
-        run: |
-          $sshProcesses = Get-Process -Name "ssh" -ErrorAction SilentlyContinue
-          if ($sshProcesses) {
-            Write-Host "Terminating SSH tunnel process..."
-            $sshProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
-          }
-          Write-Host "Cleanup complete."
