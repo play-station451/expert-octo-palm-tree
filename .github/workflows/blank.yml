@@ -1,57 +1,49 @@
 - name: Start Serveo Tunnel
-        shell: pwsh
-        run: |
-          $remotePort = 44894
-          $maxRetries = 3
-          $retryCount = 0
-          $success = $false
-          $stdoutLog = "$env:RUNNER_TEMP\serveo.out.log"
-          $stderrLog = "$env:RUNNER_TEMP\serveo.err.log"
-
-          while (-not $success -and $retryCount -lt $maxRetries) {
-            Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
-
-            $sshArgs = @(
-              "-o", "StrictHostKeyChecking=no",
-              "-o", "UserKnownHostsFile=/dev/null",
-              "-o", "ServerAliveInterval=30",
-              "-o", "ServerAliveCountMax=3",
-              "-o", "ExitOnForwardFailure=yes",
-              "-N",
-              "-R", "${remotePort}:localhost:3389",
-              "serveo.net"
-            )
-
-            $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
-
-            Start-Sleep -Seconds 5
-
-            if ($proc.HasExited) {
-              Write-Host "Attempt $retryCount`: Serveo exited early."
-              if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
-              if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
-              $retryCount++
-              Start-Sleep -Seconds 3
-              continue
-            }
-
-            $endpoint = "serveo.net:$remotePort"
-            $testResult = Test-NetConnection -ComputerName "serveo.net" -Port $remotePort -WarningAction SilentlyContinue
-
-            if ($testResult.TcpTestSucceeded) {
-              $success = $true
-              Write-Host "RDP Connection Details"
-              Write-Host "Host/Address: $endpoint"
-              Write-Host "Username: $env:RDP_USER"
-              Write-Host "Password: $env:RDP_PASS"
-            } else {
-              Write-Host "Port check failed for $endpoint (port may be restricted or in use). Retrying..."
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-              $retryCount++
-              Start-Sleep -Seconds 5
-            }
-          }
-
-          if (-not $success) {
-            throw "Failed to establish a working Serveo tunnel on port $remotePort after $maxRetries attempts."
-          }
+  shell: pwsh
+  run: |
+    $remotePort = 44894
+    $maxRetries = 3
+    $retryCount = 0
+    $success = $false
+    $stdoutLog = "$env:RUNNER_TEMP\serveo.out.log"
+    $stderrLog = "$env:RUNNER_TEMP\serveo.err.log"
+    while (-not $success -and $retryCount -lt $maxRetries) {
+      Remove-Item $stdoutLog, $stderrLog -Force -ErrorAction SilentlyContinue
+      $sshArgs = @(
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "ExitOnForwardFailure=yes",
+        "-N",
+        "-R", "${remotePort}:localhost:3389",
+        "serveo.net"
+      )
+      $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -WindowStyle Hidden -PassThru
+      Start-Sleep -Seconds 5
+      if ($proc.HasExited) {
+        Write-Host "Attempt $retryCount`: Serveo exited early."
+        if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
+        if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
+        $retryCount++
+        Start-Sleep -Seconds 3
+        continue
+      }
+      $endpoint = "serveo.net:$remotePort"
+      $testResult = Test-NetConnection -ComputerName "serveo.net" -Port $remotePort -WarningAction SilentlyContinue
+      if ($testResult.TcpTestSucceeded) {
+        $success = $true
+        Write-Host "RDP Connection Details"
+        Write-Host "Host/Address: $endpoint"
+        Write-Host "Username: $env:RDP_USER"
+        Write-Host "Password: $env:RDP_PASS"
+      } else {
+        Write-Host "Port check failed for $endpoint (port may be restricted or in use). Retrying..."
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        $retryCount++
+        Start-Sleep -Seconds 5
+      }
+    }
+    if (-not $success) {
+      throw "Failed to establish a working Serveo tunnel on port $remotePort after $maxRetries attempts."
+    }
